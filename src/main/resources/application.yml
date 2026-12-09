@@ -1,0 +1,84 @@
+spring:
+  application:
+    name: realtime-analytics-ingestion
+
+  threads:
+    virtual:
+      # Virtual threads for the SERVLET layer. Ingest is thousands of concurrent, short-lived,
+      # mostly-blocking requests -- precisely the workload virtual threads exist for. Each request
+      # no longer pins a platform thread, so concurrency is bounded by memory rather than by a
+      # 200-thread pool. The pipeline workers deliberately stay on platform threads (see
+      # IngestPipeline): they are few, long-lived, and CPU-bound.
+      enabled: true
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/analytics}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:postgres}
+    hikari:
+      # Small on purpose. Writes are BATCHED rollups, not per-event, so few connections are needed.
+      # An oversized pool just moves contention into the database, where it is more expensive.
+      maximum-pool-size: 10
+      minimum-idle: 2
+
+  flyway:
+    enabled: true
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # acks=1 for the RAW event stream, deliberately weaker than App 2's acks=all. Raw events are a
+      # best-effort forensic trail; the rollups that serve dashboards are recorded in-process before
+      # any publish is attempted. Paying full-ISR latency for telemetry would be the wrong trade.
+      acks: "1"
+      compression-type: snappy
+      batch-size: 65536          # 64KB batches
+      properties:
+        linger.ms: 20            # a little latency buys much better compression and throughput
+        max.in.flight.requests.per.connection: 5
+
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    max-connections: 20000       # high: with virtual threads, connections are no longer thread-bound
+    accept-count: 1000
+
+analytics:
+  ingest:
+    queue-capacity: 100000       # the load-shedding threshold
+    batch-size: 500
+    max-batch-delay: 200ms
+    max-events-per-request: 1000
+    offer-timeout: 50ms
+
+  cardinality:
+    max-values-per-dimension: 10000
+    max-dimensions-per-event: 20
+
+  rollup:
+    window-size: 1m
+    late-grace-period: 5m
+    flush-interval: 10s
+
+  pipeline:
+    workers: 4
+    raw-topic: analytics.events.raw
+    publish-raw: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+logging:
+  level:
+    com.portfolio.analytics: INFO
