@@ -314,4 +314,48 @@ class IngestPipelineEndToEndTest extends AnalyticsIntegrationTestBase {
         var components = (Map<String, Object>) health.get("components");
         assertThat(components).containsKey("ingest");
     }
+
+    @Test
+    @DisplayName("one row the database rejects does not take the other tenants' data with it")
+    void poisonRowDoesNotLoseTheBatch() {
+        // Postgres cannot store a NUL character in jsonb, and JSON input can carry one.
+        rest.exchange(url("/v1/events"), HttpMethod.POST,
+                request("bad-tenant", eventsJson(1, "click", "\\u0000", 1.0)), String.class);
+        rest.exchange(url("/v1/events"), HttpMethod.POST,
+                request("good-tenant", eventsJson(5, "click", "IN", 1.0)), String.class);
+
+        forceFlush();
+
+        assertThat(jdbc.queryForObject("SELECT sum(event_count) FROM event_rollup WHERE tenant_id = 'good-tenant'",
+                Long.class)).isEqualTo(5L);
+    }
+
+    @Test
+    @DisplayName("windows survive a failed write and land on the next flush")
+    void failedWriteIsRetried() {
+        jdbc.execute("ALTER TABLE event_rollup RENAME TO event_rollup_offline");
+        try {
+            rest.exchange(url("/v1/events"), HttpMethod.POST,
+                    request("retry-tenant", eventsJson(3, "click", "IN", 1.0)), String.class);
+            await().pollDelay(Duration.ofMillis(2500)).atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(rest.postForEntity(url("/admin/flush"), null, Map.class).getStatusCode())
+                            .isEqualTo(HttpStatus.OK));
+        } finally {
+            jdbc.execute("ALTER TABLE event_rollup_offline RENAME TO event_rollup");
+        }
+
+        forceFlush();
+
+        assertThat(jdbc.queryForObject("SELECT sum(event_count) FROM event_rollup WHERE tenant_id = 'retry-tenant'",
+                Long.class)).isEqualTo(3L);
+    }
+
+    @Test
+    @DisplayName("a tenant id longer than the column is refused at the door")
+    void oversizedTenantIsRejected() {
+        var response = rest.exchange(url("/v1/events"), HttpMethod.POST,
+                request("t".repeat(65), eventsJson(1, "click", "IN", 1.0)), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
 }

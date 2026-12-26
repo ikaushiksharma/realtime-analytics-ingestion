@@ -101,7 +101,13 @@ public class RollupEngine {
         }
 
         var key = new WindowKey(event.tenantId(), event.eventType(), windowStart, event.dimensions());
-        openWindows.computeIfAbsent(key, k -> new Aggregate()).record(event.value());
+        // Recorded inside compute(), which excludes a concurrent remove(). Looking the aggregate up
+        // and recording afterwards could add to one that a flush had already taken and written.
+        openWindows.compute(key, (k, aggregate) -> {
+            var target = aggregate == null ? new Aggregate() : aggregate;
+            target.record(event.value());
+            return target;
+        });
         aggregatedCounter.increment();
         return true;
     }
@@ -161,6 +167,18 @@ public class RollupEngine {
             }
         }
         return flushed;
+    }
+
+    /** Puts back windows whose write failed, merging with anything that arrived in the meantime. */
+    public void restore(Collection<WindowSnapshot> snapshots) {
+        for (WindowSnapshot s : snapshots) {
+            var key = new WindowKey(s.tenantId(), s.eventType(), s.windowStart(), s.dimensions());
+            openWindows.compute(key, (k, aggregate) -> {
+                var target = aggregate == null ? new Aggregate() : aggregate;
+                target.merge(s.count(), s.sum(), s.min(), s.max());
+                return target;
+            });
+        }
     }
 
     public int openWindowCount() {

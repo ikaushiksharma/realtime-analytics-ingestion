@@ -25,6 +25,14 @@ public final class Aggregate {
     private final java.util.concurrent.atomic.AtomicLong maxBits =
             new java.util.concurrent.atomic.AtomicLong(Double.doubleToLongBits(Double.NEGATIVE_INFINITY));
 
+    /** Folds in totals that were taken out earlier, so a failed write can be undone. */
+    public void merge(long otherCount, double otherSum, double otherMin, double otherMax) {
+        count.add(otherCount);
+        sum.add(otherSum);
+        updateMin(otherMin);
+        updateMax(otherMax);
+    }
+
     public void record(double value) {
         count.increment();
         sum.add(value);

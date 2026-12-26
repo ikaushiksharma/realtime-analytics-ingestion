@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -56,6 +57,7 @@ public class IngestPipeline {
 
     private final Counter publishedCounter;
     private final Counter publishFailureCounter;
+    private final Counter rejectedWindowCounter;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private ExecutorService workers;
@@ -81,6 +83,7 @@ public class IngestPipeline {
 
         this.publishedCounter = Counter.builder("analytics.kafka.published").register(registry);
         this.publishFailureCounter = Counter.builder("analytics.kafka.publish_failures").register(registry);
+        this.rejectedWindowCounter = Counter.builder("analytics.rollup.rejected_windows").register(registry);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -157,12 +160,37 @@ public class IngestPipeline {
     @Scheduled(fixedDelayString = "${analytics.rollup.flush-interval:10s}")
     public void flushRollups() {
         try {
-            var closed = rollupEngine.flushClosedWindows();
-            if (!closed.isEmpty()) {
-                rollupWriter.write(closed);
-            }
+            persist(rollupEngine.flushClosedWindows());
         } catch (Exception e) {
             log.error("Rollup flush failed", e);
+        }
+    }
+
+    /**
+     * Writes windows that have already left memory, so a failure here must not lose them.
+     *
+     * <p>If the database is unavailable they go back into the engine and the next flush retries. If
+     * it rejects the data itself, retrying would fail forever and hold every tenant's rows hostage,
+     * so the batch is halved until only the offending row is dropped.
+     */
+    private void persist(List<RollupEngine.WindowSnapshot> windows) {
+        if (windows.isEmpty()) {
+            return;
+        }
+        try {
+            rollupWriter.write(windows);
+        } catch (DataIntegrityViolationException e) {
+            if (windows.size() == 1) {
+                rejectedWindowCounter.increment();
+                log.error("Dropping a window the database will not accept: {}", windows.getFirst(), e);
+                return;
+            }
+            int middle = windows.size() / 2;
+            persist(windows.subList(0, middle));
+            persist(windows.subList(middle, windows.size()));
+        } catch (RuntimeException e) {
+            rollupEngine.restore(windows);
+            log.error("Could not write {} windows; keeping them for the next flush", windows.size(), e);
         }
     }
 
@@ -197,10 +225,9 @@ public class IngestPipeline {
                 rollupEngine.acceptAll(remaining);
             }
             var all = rollupEngine.flushAll();
-            if (!all.isEmpty()) {
-                rollupWriter.write(all);
-                log.info("Flushed {} windows on shutdown", all.size());
-            }
+            persist(all);
+            log.info("Flushed {} windows on shutdown, {} could not be written",
+                    all.size(), rollupEngine.openWindowCount());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {

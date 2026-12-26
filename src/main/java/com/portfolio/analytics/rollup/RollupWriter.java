@@ -1,6 +1,5 @@
 package com.portfolio.analytics.rollup;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -114,15 +113,6 @@ public class RollupWriter {
             return objectMapper.writeValueAsString(dimensions);
         } catch (Exception e) {
             throw new IllegalStateException("Unable to serialise dimensions", e);
-        }
-    }
-
-    @SuppressWarnings("unused")
-    private Map<String, String> fromJson(String json) {
-        try {
-            return objectMapper.readValue(json, new TypeReference<Map<String, String>>() { });
-        } catch (Exception e) {
-            return Map.of();
         }
     }
 }

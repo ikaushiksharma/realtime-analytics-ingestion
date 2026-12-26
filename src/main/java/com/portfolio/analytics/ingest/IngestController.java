@@ -75,7 +75,7 @@ public class IngestController {
 
     @PostMapping
     public ResponseEntity<IngestResponse> ingest(
-            @RequestHeader("X-Tenant-Id") @NotBlank String tenantId,
+            @RequestHeader("X-Tenant-Id") @NotBlank @Size(max = 64) String tenantId,
             @Valid @RequestBody IngestRequest request) {
 
         long started = System.nanoTime();

@@ -5,7 +5,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -128,7 +132,7 @@ public class QueryController {
                         rs.getDouble("value_sum")),
                 dimension, tenantId, eventType,
                 java.sql.Timestamp.from(from), java.sql.Timestamp.from(to),
-                dimension, Math.min(limit, 1000));
+                dimension, Math.clamp(limit, 1, 1000));
     }
 
     /** Raw rollup rows, dimension combinations intact. Useful for debugging the pipeline. */
@@ -152,7 +156,14 @@ public class QueryController {
                         "valueSum", rs.getDouble("value_sum"),
                         "valueMin", rs.getDouble("value_min"),
                         "valueMax", rs.getDouble("value_max")),
-                tenantId, eventType, Math.min(limit, 1000));
+                tenantId, eventType, Math.clamp(limit, 1, 1000));
+    }
+
+    /** Covers a reversed time range and a {@code dimensions} filter that is not valid JSON. */
+    @ExceptionHandler({IllegalArgumentException.class, DataIntegrityViolationException.class})
+    public ProblemDetail badQuery(Exception e) {
+        String detail = e instanceof IllegalArgumentException ? e.getMessage() : "Invalid query parameters";
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
     }
 
     private Map<String, String> parseDimensions(String json) {
