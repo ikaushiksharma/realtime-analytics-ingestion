@@ -109,6 +109,14 @@ public class AnalyticsProperties {
         @Min(1)
         private int maxDimensionsPerEvent = 20;
 
+        /** Distinct dimension names remembered per tenant. Names beyond it are dropped. */
+        @Min(1)
+        private int maxDimensionsPerTenant = 50;
+
+        /** Longest dimension name or value. A longer value is collapsed, a longer name dropped. */
+        @Min(1)
+        private int maxLength = 256;
+
         public int getMaxValuesPerDimension() {
             return maxValuesPerDimension;
         }
@@ -123,6 +131,22 @@ public class AnalyticsProperties {
 
         public void setMaxDimensionsPerEvent(int maxDimensionsPerEvent) {
             this.maxDimensionsPerEvent = maxDimensionsPerEvent;
+        }
+
+        public int getMaxDimensionsPerTenant() {
+            return maxDimensionsPerTenant;
+        }
+
+        public void setMaxDimensionsPerTenant(int maxDimensionsPerTenant) {
+            this.maxDimensionsPerTenant = maxDimensionsPerTenant;
+        }
+
+        public int getMaxLength() {
+            return maxLength;
+        }
+
+        public void setMaxLength(int maxLength) {
+            this.maxLength = maxLength;
         }
     }
 

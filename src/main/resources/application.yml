@@ -56,6 +56,8 @@ analytics:
   cardinality:
     max-values-per-dimension: 10000
     max-dimensions-per-event: 20
+    max-dimensions-per-tenant: 50
+    max-length: 256
 
   rollup:
     window-size: 1m

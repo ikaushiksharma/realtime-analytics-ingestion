@@ -137,6 +137,9 @@ user_id=abc-123-xyz   → user_id=__other__   (budget exhausted)
 dimension. Dropping the event would sacrifice a real measurement to protect a grouping detail;
 collapsing sacrifices only the granularity of that one breakdown.
 
+Names are bounded as well: 50 per tenant, and names or values over 256 characters are not kept. A
+name past the limit is dropped from the event, which still counts towards every total.
+
 The size check is deliberately unsynchronised, so a few threads can push the set slightly past the
 limit. That is intentional: locking this path would serialise every event in the service to save a
 handful of map entries. The guarantee is that growth is bounded at the order-of-magnitude level, and

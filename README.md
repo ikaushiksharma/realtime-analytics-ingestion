@@ -6,7 +6,7 @@ with a late-arrival grace period, and **pre-aggregated rollups** written to a ti
 Postgres table.
 
 Spring Boot 3.5, Java 21 (virtual threads at the edge), Kafka, Postgres.
-**50 tests, all passing**, including concurrency and overload behaviour against real infrastructure.
+**55 tests, all passing**, including concurrency and overload behaviour against real infrastructure.
 
 ---
 
@@ -138,7 +138,7 @@ curl localhost:8080/admin/pipeline
 ### Tests and load test
 
 ```bash
-mvn clean verify              # 50 tests; Testcontainers starts real Postgres + Kafka
+mvn clean verify              # 55 tests; Testcontainers starts real Postgres + Kafka
 k6 run loadtest/ingest-load.js
 ```
 
@@ -208,7 +208,7 @@ k6 run loadtest/ingest-load.js
 | Suite | Count | Proves |
 |---|---|---|
 | `WindowingTest` | 11 | Boundaries, `floorDiv` before the epoch, late-arrival grace, dimension-order identity |
-| `CardinalityGuardTest` | 10 | Overflow collapses, totals survive, per-tenant isolation, bounded under 32-thread abuse |
+| `CardinalityGuardTest` | 12 | Overflow collapses, generated names and long text are bounded, totals survive, per-tenant isolation, bounded under 32-thread abuse |
 | `BackpressureTest` | 9 | Shedding is fast and bounded; **every offered event is accounted for** |
 | `RollupPersistenceTest` | 10 | UPSERT merge, partition routing, `DEFAULT` fallback, jsonb identity |
 | `IngestPipelineEndToEndTest` | 10 | HTTP → buffer → rollup → Postgres → query API |

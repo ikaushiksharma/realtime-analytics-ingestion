@@ -26,6 +26,8 @@ class CardinalityGuardTest {
         var props = new AnalyticsProperties();
         props.getCardinality().setMaxValuesPerDimension(100);
         props.getCardinality().setMaxDimensionsPerEvent(5);
+        props.getCardinality().setMaxDimensionsPerTenant(10);
+        props.getCardinality().setMaxLength(50);
         guard = new CardinalityGuard(props, new SimpleMeterRegistry());
     }
 
@@ -107,6 +109,34 @@ class CardinalityGuardTest {
         var result = guard.sanitise("t1", wide);
 
         assertThat(result).hasSize(5);
+    }
+
+    @Test
+    @DisplayName("names made up per event are dropped once the tenant has used its budget")
+    void generatedNamesAreBounded() {
+        for (int i = 0; i < 1000; i++) {
+            guard.sanitise("t1", Map.of("user_" + i, "x"));
+        }
+
+        assertThat(guard.sanitise("t1", Map.of("user_1000", "x"))).isEmpty();
+        assertThat(guard.trackedValues("t1", "user_1000")).isZero();
+        assertThat(guard.sanitise("t1", Map.of("user_3", "y")))
+                .as("a name already in use keeps working")
+                .containsEntry("user_3", "y");
+        assertThat(guard.sanitise("t2", Map.of("country", "US")))
+                .as("another tenant has its own budget")
+                .containsEntry("country", "US");
+    }
+
+    @Test
+    @DisplayName("very long names and values are never kept in memory")
+    void longTextIsNotTracked() {
+        String tooLong = "x".repeat(51);
+
+        assertThat(guard.sanitise("t1", Map.of("page", tooLong)))
+                .containsEntry("page", CardinalityGuard.OVERFLOW_VALUE);
+        assertThat(guard.trackedValues("t1", "page")).isZero();
+        assertThat(guard.sanitise("t1", Map.of(tooLong, "value"))).isEmpty();
     }
 
     @Test

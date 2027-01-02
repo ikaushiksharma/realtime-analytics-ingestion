@@ -45,23 +45,30 @@ public class CardinalityGuard {
 
     private final int maxValuesPerDimension;
     private final int maxDimensionsPerEvent;
+    private final int maxDimensionsPerTenant;
+    private final int maxLength;
     private final Counter collapsedCounter;
 
     /**
-     * Distinct values seen, per (tenant, dimension).
+     * Distinct values seen, per tenant and then per dimension.
      *
-     * <p>Bounded by construction: once a dimension's set reaches the limit it stops growing, so the
-     * guard can never become the memory leak it exists to prevent.
+     * <p>Bounded for each tenant: the number of names, the number of values per name and the length
+     * of both all stop growing at a limit, so the guard can never become the memory leak it exists
+     * to prevent.
      */
-    private final ConcurrentHashMap<String, Set<String>> seenValues = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, Set<String>>> seenValues =
+            new ConcurrentHashMap<>();
 
     public CardinalityGuard(AnalyticsProperties properties, MeterRegistry registry) {
         this.maxValuesPerDimension = properties.getCardinality().getMaxValuesPerDimension();
         this.maxDimensionsPerEvent = properties.getCardinality().getMaxDimensionsPerEvent();
+        this.maxDimensionsPerTenant = properties.getCardinality().getMaxDimensionsPerTenant();
+        this.maxLength = properties.getCardinality().getMaxLength();
         this.collapsedCounter = Counter.builder("analytics.cardinality.collapsed")
-                .description("Dimension values rewritten to __other__ after exceeding the limit")
+                .description("Dimension values rewritten to __other__, and names dropped, after exceeding a limit")
                 .register(registry);
-        registry.gauge("analytics.cardinality.tracked_dimensions", seenValues, ConcurrentHashMap::size);
+        registry.gauge("analytics.cardinality.tracked_dimensions", seenValues,
+                tenants -> tenants.values().stream().mapToInt(ConcurrentHashMap::size).sum());
     }
 
     /**
@@ -74,6 +81,7 @@ public class CardinalityGuard {
             return Map.of();
         }
 
+        var tracked = seenValues.computeIfAbsent(tenantId, k -> new ConcurrentHashMap<>());
         var result = new LinkedHashMap<String, String>();
         int kept = 0;
 
@@ -87,25 +95,33 @@ public class CardinalityGuard {
             }
 
             String key = entry.getKey();
+            if (!tracked.containsKey(key)
+                    && (key.length() > maxLength || tracked.size() >= maxDimensionsPerTenant)) {
+                // A generated name ("user_8127") is new on every event. It is dropped, not renamed:
+                // the event still counts, and there is no sensible value to group it under.
+                collapsedCounter.increment();
+                log.debug("Dropping a new dimension for tenant {}: name too long, or the limit of {} names reached",
+                        tenantId, maxDimensionsPerTenant);
+                continue;
+            }
+
             String value = entry.getValue() == null ? "" : entry.getValue();
-            result.put(key, admit(tenantId, key, value));
+            result.put(key, admit(tenantId, key, value,
+                    tracked.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet())));
             kept++;
         }
 
         return result;
     }
 
-    private String admit(String tenantId, String dimension, String value) {
-        String trackingKey = trackingKey(tenantId, dimension);
-        Set<String> values = seenValues.computeIfAbsent(trackingKey, k -> ConcurrentHashMap.newKeySet());
-
+    private String admit(String tenantId, String dimension, String value, Set<String> values) {
         // Already known: cheap path, no mutation.
         if (values.contains(value)) {
             return value;
         }
 
-        // Budget exhausted - collapse rather than grow.
-        if (values.size() >= maxValuesPerDimension) {
+        // Budget exhausted, or too long to remember - collapse rather than grow.
+        if (values.size() >= maxValuesPerDimension || value.length() > maxLength) {
             collapsedCounter.increment();
             return OVERFLOW_VALUE;
         }
@@ -123,14 +139,11 @@ public class CardinalityGuard {
         return value;
     }
 
-    private static String trackingKey(String tenantId, String dimension) {
-        return tenantId + "::" + dimension;
-    }
-
     /** Distinct values currently tracked for a dimension. Used by the admin endpoint and tests. */
     public int trackedValues(String tenantId, String dimension) {
-        Set<String> values = seenValues.get(trackingKey(tenantId, dimension));
-        return values == null ? 0 : values.size();
+        return seenValues.getOrDefault(tenantId, new ConcurrentHashMap<>())
+                .getOrDefault(dimension, Set.of())
+                .size();
     }
 
     /**
